@@ -3,7 +3,7 @@ FROM python:3.12-slim AS convert
 WORKDIR /build
 RUN pip install --no-cache-dir onnx==1.23.2 numpy==2.5.5 safetensors==0.8.0
 COPY scripts/convert.py .
-RUN python convert.py mnist-12.onnx model.safetensors
+RUN python convert.py mnist-12.onnx model.safetensors && chmod 644 model.safetensors
 
 # Этап 2: зависимости сервиса в отдельный каталог
 FROM python:3.12-slim AS deps
@@ -16,8 +16,8 @@ RUN python -m pip uninstall -y pip \
     && useradd --create-home --uid 10001 app
 COPY --from=deps /install /usr/local
 WORKDIR /app
-COPY --chmod=644 app ./app
-COPY --from=convert --chmod=644 /build/model.safetensors ./model/model.safetensors
+COPY app ./app
+COPY --from=convert /build/model.safetensors ./model/model.safetensors
 ENV MODEL_PATH=/app/model/model.safetensors PYTHONUNBUFFERED=1
 USER app
 EXPOSE 8080
