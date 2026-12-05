@@ -3,6 +3,7 @@
 Запускается только на этапе сборки образа (builder): здесь нужны onnx и numpy,
 в итоговый образ они не попадают.
 """
+import os
 import sys
 import urllib.request
 
@@ -14,6 +15,8 @@ MODEL_URL = "https://huggingface.co/onnxmodelzoo/mnist-12/resolve/main/mnist-12.
 
 
 def main(onnx_path: str, out_path: str) -> None:
+    for p in (onnx_path, out_path):
+        os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
     urllib.request.urlretrieve(MODEL_URL, onnx_path)
     graph = onnx.load(onnx_path).graph
     w = {t.name: numpy_helper.to_array(t).astype("float32") for t in graph.initializer}
