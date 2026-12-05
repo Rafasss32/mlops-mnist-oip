@@ -1,0 +1,8 @@
+.venv
+.git
+build
+tests
+loadtest
+docs
+__pycache__
+*.pyc

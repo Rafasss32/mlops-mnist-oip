@@ -1,0 +1,62 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/mnist-oip
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: python scripts/convert.py build/mnist-12.onnx build/model.safetensors
+      - run: python -m pytest -q tests
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: mnist-oip:ci
+      - name: Smoke test
+        run: |
+          docker run -d --name oip -p 8080:8080 mnist-oip:ci
+          for i in $(seq 30); do curl -sf localhost:8080/v2/health/ready && break; sleep 1; done
+          data=$(python3 -c "print(','.join(['0']*784))")
+          curl -sf -X POST localhost:8080/v2/models/mnist/infer -H 'content-type: application/json' \
+            -d "{\"inputs\":[{\"name\":\"Input3\",\"datatype\":\"FP32\",\"shape\":[1,1,28,28],\"data\":[$data]}]}"
+          test "$(docker image inspect mnist-oip:ci --format '{{.Size}}')" -lt 1000000000
+      - name: Check packages in image
+        run: |
+          docker run --rm mnist-oip:ci python -c "import importlib.metadata as m; names={d.metadata['Name'].lower() for d in m.distributions()}; bad=names & {'numpy','onnxruntime','torch','pip'}; print(sorted(names)); assert not bad, bad"
+      - name: Push to GHCR
+        if: github.event_name == 'push'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          IMAGE=$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')
+          docker tag mnist-oip:ci "$IMAGE:latest"
+          docker tag mnist-oip:ci "$IMAGE:${GITHUB_SHA::7}"
+          docker push "$IMAGE:latest"
+          docker push "$IMAGE:${GITHUB_SHA::7}"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            docker tag mnist-oip:ci "$IMAGE:${GITHUB_REF_NAME}"
+            docker push "$IMAGE:${GITHUB_REF_NAME}"
+          fi

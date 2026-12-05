@@ -1,0 +1,7 @@
+-r requirements.txt
+onnx==1.23.2
+numpy==2.5.5
+onnxruntime==1.32.0
+httpx
+pytest
+locust
