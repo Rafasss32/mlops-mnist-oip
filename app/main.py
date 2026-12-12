@@ -134,7 +134,7 @@ def _parse_input(body) -> tuple[int, list[float]]:
             raise BadRequest("'data' must contain only numbers")
         if abs(v) > FP32_MAX or not math.isfinite(v):   # abs сначала: огромный int не влезет во float
             raise BadRequest("'data' values must be finite FP32 numbers")
-        pixels.append(min(max(float(v), 0.0), 255.0))   # пиксели модели — 0..255
+        pixels.append(min(max(float(v), 0.0), 255.0))   # пиксели модели - 0..255
     return n, pixels
 
 

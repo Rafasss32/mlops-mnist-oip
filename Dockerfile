@@ -10,7 +10,7 @@ FROM python:3.12-slim AS deps
 COPY requirements.txt .
 RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
-# Этап 3: итоговый образ — только fastapi, uvicorn, safetensors (и их зависимости), без pip
+# Этап 3: итоговый образ - только fastapi, uvicorn, safetensors (и их зависимости), без pip
 FROM python:3.12-slim
 RUN python -m pip uninstall -y pip \
     && useradd --create-home --uid 10001 app
