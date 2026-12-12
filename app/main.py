@@ -1,7 +1,10 @@
 """REST-сервис по Open Inference Protocol (KServe V2) для модели mnist-12."""
 import json
+import logging
 import math
 import os
+import threading
+import time
 import uuid
 
 from fastapi import FastAPI, Request
@@ -11,7 +14,9 @@ from starlette.exceptions import HTTPException
 
 from app.model import Mnist12
 
-MODEL_NAME = "mnist"
+MODEL_NAME = os.environ["MODEL_NAME"]
+MODEL_PATH = os.environ["MODEL_PATH"]
+APP_VERSION = os.environ["APP_VERSION"]
 MODEL_VERSION = "12"
 INPUT_NAME = "Input3"
 OUTPUT_NAME = "Plus214_Output_0"
@@ -19,7 +24,27 @@ INPUT_SHAPE = [-1, 1, 28, 28]
 MAX_BATCH = 64
 FP32_MAX = 3.4028234663852886e38
 
-model = Mnist12(os.environ["MODEL_PATH"])
+log = logging.getLogger("uvicorn.error")
+model: Mnist12 | None = None
+model_loaded = threading.Event()
+
+
+def _load_model() -> None:
+    """Ждёт файл модели (его кладёт Job на PVC), загружает его; при ошибке загрузки процесс падает."""
+    global model
+    while not os.path.exists(MODEL_PATH):
+        log.warning("model file %s not found yet, waiting", MODEL_PATH)
+        time.sleep(5)
+    try:
+        model = Mnist12(MODEL_PATH)
+    except Exception:
+        log.exception("failed to load model from %s", MODEL_PATH)
+        os._exit(1)
+    model_loaded.set()
+    log.info("model %s loaded from %s", MODEL_NAME, MODEL_PATH)
+
+
+threading.Thread(target=_load_model, daemon=True).start()
 app = FastAPI(title="mnist-12 Open Inference Protocol")
 
 
@@ -52,6 +77,8 @@ def model_metadata() -> dict:
 
 
 def check_model(name: str, version: str | None) -> JSONResponse | None:
+    if not model_loaded.is_set():
+        return error(503, "model is loading")
     if name != MODEL_NAME:
         return error(404, f"unknown model '{name}'")
     if version is not None and version != MODEL_VERSION:
@@ -66,12 +93,14 @@ def live():
 
 @app.get("/v2/health/ready")
 def ready():
+    if not model_loaded.is_set():
+        return JSONResponse(status_code=503, content={"ready": False})
     return {"ready": True}
 
 
 @app.get("/v2")
 def server_metadata():
-    return {"name": "mnist-oip", "version": "1.0.0", "extensions": []}
+    return {"name": "mnist-oip", "version": APP_VERSION, "extensions": []}
 
 
 @app.get("/v2/models/{name}")

@@ -75,3 +75,69 @@ uvicorn с 4 воркерами.
 ```bash
 locust -f loadtest/locustfile.py --headless -u 50 -r 50 -t 60s --host http://localhost:8080
 ```
+
+## ДЗ2: Kubernetes
+
+Манифесты - в [k8s/](k8s/), параметры для проверки - в [check.yaml](check.yaml),
+пример запроса (цифра 7) - [examples/infer-request.json](examples/infer-request.json).
+
+| Объект | Имя | Что делает |
+|---|---|---|
+| Deployment | `inference` | 2 реплики образа `mnist-oip:1.0.0`, requests/limits, пробы, том модели readOnly |
+| Service | `inference` | ClusterIP, порт 8080 |
+| ConfigMap | `inference-config` | `MODEL_NAME`, `MODEL_PATH` |
+| PVC | `inference-data` | файл модели |
+| Job | `model-download` | скачивает mnist-12 и кладёт веса на том |
+| HPA | `inference` | 2-3 реплики по CPU (цель 50%) |
+
+Сервис грузит модель с `MODEL_PATH` в фоне: пока файла нет или он не загружен, `/v2/health/ready`
+отвечает 503, и реплика не Ready. Версия образа (`APP_VERSION`) видна в `GET /v2` в поле `version`.
+
+### Запуск в kind
+
+```bash
+docker build --target serve -t mnist-oip:1.0.0 .
+docker build --target serve --build-arg APP_VERSION=2.0.0 -t mnist-oip:2.0.0 .
+docker build --target downloader -t mnist-oip-downloader:1.0.0 .
+kind create cluster --name mlops
+kind load docker-image --name mlops mnist-oip:1.0.0 mnist-oip:2.0.0 mnist-oip-downloader:1.0.0
+# metrics-server для HPA (в kind - без проверки сертификата kubelet)
+kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+kubectl -n kube-system patch deploy metrics-server --type=json \
+  -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
+
+kubectl create namespace hw2
+kubectl -n hw2 apply -f k8s/
+kubectl -n hw2 wait --for=condition=complete job/model-download --timeout=300s
+kubectl -n hw2 rollout status deploy/inference
+```
+
+### Проверки
+
+```bash
+# DNS из отдельного Pod
+kubectl -n hw2 run probe --rm -i --restart=Never --image=curlimages/curl -- \
+  curl -s http://inference.hw2.svc.cluster.local:8080/v2/models/mnist
+# port-forward: метаданные и inference
+kubectl -n hw2 port-forward svc/inference 8080:8080 &
+curl -s localhost:8080/v2/models/mnist
+curl -s -X POST localhost:8080/v2/models/mnist/infer -H 'content-type: application/json' \
+  -d @examples/infer-request.json
+# смена MODEL_NAME через ConfigMap
+kubectl -n hw2 patch configmap inference-config -p '{"data":{"MODEL_NAME":"mnist-v2"}}'
+kubectl -n hw2 rollout restart deploy/inference && kubectl -n hw2 rollout status deploy/inference
+curl -s localhost:8080/v2/models/mnist-v2
+# восстановление после удаления Pod (модель с того же тома, Job не перезапускается)
+kubectl -n hw2 delete pod -l app=inference --wait=false
+kubectl -n hw2 rollout status deploy/inference && kubectl -n hw2 get job,pods
+# обновление и откат (задание 6)
+kubectl -n hw2 set image deploy/inference inference=mnist-oip:2.0.0
+kubectl -n hw2 rollout status deploy/inference && curl -s localhost:8080/v2
+kubectl -n hw2 rollout undo deploy/inference
+kubectl -n hw2 rollout status deploy/inference && curl -s localhost:8080/v2
+# HPA под нагрузкой (задание 7)
+kubectl -n hw2 create configmap load-request --from-file=examples/infer-request.json
+kubectl -n hw2 run load --image=curlimages/curl --overrides='{"spec":{"volumes":[{"name":"r","configMap":{"name":"load-request"}}],"containers":[{"name":"load","image":"curlimages/curl","volumeMounts":[{"name":"r","mountPath":"/r"}],"command":["sh","-c","while true; do curl -s -o /dev/null -X POST http://inference:8080/v2/models/mnist/infer -H content-type:application/json -d @/r/infer-request.json; done"]}]}}'
+kubectl -n hw2 get hpa inference -w      # 2 -> 3
+kubectl -n hw2 delete pod load            # через ~1 мин после снятия нагрузки снова 2
+```

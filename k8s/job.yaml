@@ -1,0 +1,35 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: model-download
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: download
+          image: mnist-oip-downloader:1.0.0
+          imagePullPolicy: IfNotPresent
+          # Скачать mnist-12, сохранить веса во временный файл и атомарно переименовать в MODEL_PATH
+          command:
+            - sh
+            - -c
+            - >-
+              python /build/convert.py /tmp/mnist-12.onnx "$MODEL_PATH.part"
+              && chmod 644 "$MODEL_PATH.part" && mv "$MODEL_PATH.part" "$MODEL_PATH"
+              && ls -l "$MODEL_PATH"
+          env:
+            - name: MODEL_PATH
+              valueFrom:
+                configMapKeyRef: {name: inference-config, key: MODEL_PATH}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 512Mi}
+          volumeMounts:
+            - name: model
+              mountPath: /models
+      volumes:
+        - name: model
+          persistentVolumeClaim:
+            claimName: inference-data

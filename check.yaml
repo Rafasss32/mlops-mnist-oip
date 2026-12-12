@@ -1,0 +1,27 @@
+# Параметры для скрипта проверки ДЗ2
+transport: http
+port: 8080                                  # порт Service inference и контейнера
+request_example: examples/infer-request.json
+infer_path: /v2/models/{MODEL_NAME}/infer   # MODEL_NAME из ConfigMap inference-config
+metadata_path: /v2/models/{MODEL_NAME}      # name в ответе = MODEL_NAME
+ready_path: /v2/health/ready
+live_path: /v2/health/live
+
+images:
+  inference: mnist-oip:1.0.0
+  model_download: mnist-oip-downloader:1.0.0
+
+bonus:
+  rollout:                  # задание 6
+    enabled: true
+    image_v1: mnist-oip:1.0.0
+    image_v2: mnist-oip:2.0.0
+    metadata_path: /v2      # поле version: 1.0.0 или 2.0.0
+    version_field: version
+  hpa:                      # задание 7
+    enabled: true
+    min_replicas: 2
+    max_replicas: 3
+    cpu_target_utilization: 50
+  feature_store:            # задание 8 не делали
+    enabled: false

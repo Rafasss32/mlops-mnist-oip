@@ -7,13 +7,16 @@ import os
 import random
 
 os.environ.setdefault("MODEL_PATH", "build/model.safetensors")
+os.environ.setdefault("MODEL_NAME", "mnist")
+os.environ.setdefault("APP_VERSION", "test")
 
 import numpy as np                 # noqa: E402  только для тестов, в образ не попадает
 import onnxruntime as ort          # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app.main import app           # noqa: E402
+from app.main import app, model_loaded  # noqa: E402
 
+assert model_loaded.wait(10), "модель не загрузилась за 10 с"
 client = TestClient(app)
 URL = "/v2/models/mnist/infer"
 
