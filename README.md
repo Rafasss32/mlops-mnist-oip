@@ -141,3 +141,56 @@ kubectl -n hw2 run load --image=curlimages/curl --overrides='{"spec":{"volumes":
 kubectl -n hw2 get hpa inference -w      # 2 -> 3
 kubectl -n hw2 delete pod load            # через ~1 мин после снятия нагрузки снова 2
 ```
+
+Если Docker работает на cgroup v1, kubelet 1.37 в kind не стартует; тогда кластер создаётся с конфигом:
+
+```yaml
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+kubeadmConfigPatches:
+  - |
+    kind: KubeletConfiguration
+    failCgroupV1: false
+```
+
+### Результаты прогона (kind 0.33, Kubernetes 1.37.0, 21.12.2026)
+
+Развёртывание: Job `model-download` завершился за 9 с, на томе `model.safetensors` 24 408 байт,
+обе реплики Ready.
+
+```text
+NAME                       STATUS     COMPLETIONS   DURATION
+job.batch/model-download   Complete   1/1           9s
+pod/inference-657794698b-9r46d   1/1     Running
+pod/inference-657794698b-j5zfk   1/1     Running
+persistentvolumeclaim/inference-data   Bound   100Mi   RWO
+```
+
+DNS из отдельного Pod и port-forward:
+
+```text
+$ curl -s http://inference.hw2.svc.cluster.local:8080/v2/models/mnist
+{"name":"mnist","versions":["12"],"platform":"python-pure","inputs":[{"name":"Input3", ...}]}
+$ curl -s -X POST localhost:8080/v2/models/mnist/infer -d @examples/infer-request.json
+{"model_name":"mnist","model_version":"12","id":"example-7","outputs":[{"name":"Plus214_Output_0",
+ "datatype":"FP32","shape":[1,10],"data":[-1944.3,839.9,3157.5,2500.9,-4332.7,-3732.9,-6287.3,7373.0,-1093.5,708.5]}]}
+```
+
+Максимум логитов у класса 7 на каждой из двух реплик (запрос через `kubectl exec` в каждый Pod).
+
+| Проверка | Результат |
+|---|---|
+| `MODEL_NAME=mnist-v2` в ConfigMap + `rollout restart` | `/v2/models/mnist-v2` отдаёт `"name":"mnist-v2"`, старое имя - 404 |
+| Удалены обе реплики | снова 2/2 Ready; в логах `model mnist loaded from /models/model.safetensors`; Job по-прежнему 1/1, не перезапускался |
+| `set image mnist-oip:2.0.0` | `GET /v2` → `"version":"2.0.0"` |
+| `rollout undo` | `GET /v2` → `"version":"1.0.0"` |
+
+HPA под нагрузкой (Pod `load` шлёт запросы без пауз):
+
+```text
+11:08:24  cpu: 121%/50%   REPLICAS 2
+11:08:34  cpu: 158%/50%   REPLICAS 3    <- New size: 3; cpu above target
+          (нагрузка снята)
+11:09:54  cpu: 1%/50%     REPLICAS 3
+11:10:54  cpu: 1%/50%     REPLICAS 2    <- New size: 2; All metrics below target
+```
