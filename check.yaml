@@ -4,3 +4,12 @@ port: 8080
 request: examples/infer-request.json
 updateImage: mnist-oip:2.0.0   # задание 6: версия видна в метаданных модели (parameters.app_version)
 hpa: true                      # задание 7
+db:                            # задание 8: Redis feature-db, сдвиги логитов классов feature:bias:0..9
+  deployment: feature-db
+  container: redis
+  request: examples/infer-request.json
+  output: label
+  keys: [password]             # ключи Secret inference-db
+  before: [7]
+  mutate: [redis-cli, SET, feature:bias:3, "100000"]
+  after: [3]

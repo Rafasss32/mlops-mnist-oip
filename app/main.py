@@ -3,6 +3,7 @@ import json
 import logging
 import math
 import os
+import socket
 import threading
 import time
 import uuid
@@ -20,6 +21,12 @@ APP_VERSION = os.environ["APP_VERSION"]
 MODEL_VERSION = "12"
 INPUT_NAME = "Input3"
 OUTPUT_NAME = "Plus214_Output_0"
+LABEL_NAME = "label"
+# База признаков (Redis): сдвиг логита каждого класса, ключи feature:bias:0..9. Без DB_HOST база не нужна.
+DB_HOST = os.environ.get("DB_HOST")
+DB_PORT = int(os.environ.get("DB_PORT", "6379"))
+DB_PASSWORD = os.environ.get("DB_PASSWORD")
+BIAS_KEYS = [f"feature:bias:{c}" for c in range(10)]
 INPUT_SHAPE = [-1, 1, 28, 28]
 MAX_BATCH = 64
 FP32_MAX = 3.4028234663852886e38
@@ -72,7 +79,8 @@ def model_metadata() -> dict:
         "versions": [MODEL_VERSION],
         "platform": "python-pure",
         "inputs": [{"name": INPUT_NAME, "datatype": "FP32", "shape": INPUT_SHAPE}],
-        "outputs": [{"name": OUTPUT_NAME, "datatype": "FP32", "shape": [-1, 10]}],
+        "outputs": [{"name": OUTPUT_NAME, "datatype": "FP32", "shape": [-1, 10]},
+                    {"name": LABEL_NAME, "datatype": "INT64", "shape": [-1]}],
         "parameters": {"app_version": APP_VERSION},
     }
 
@@ -96,6 +104,11 @@ def live():
 def ready():
     if not model_loaded.is_set():
         return JSONResponse(status_code=503, content={"ready": False})
+    if DB_HOST:   # без базы признаков inference отвечает 503, поэтому реплика не Ready
+        try:
+            _class_bias()
+        except DbError as e:
+            return JSONResponse(status_code=503, content={"ready": False, "error": str(e)})
     return {"ready": True}
 
 
@@ -175,19 +188,72 @@ def _requested_outputs(body: dict) -> None:
     if not isinstance(outs, list) or not all(isinstance(o, dict) for o in outs):
         raise BadRequest("'outputs' must be a list of objects")
     for o in outs:
-        if o.get("name") != OUTPUT_NAME:
-            raise BadRequest(f"unknown output '{o.get('name')}', expected '{OUTPUT_NAME}'")
+        if o.get("name") not in (OUTPUT_NAME, LABEL_NAME):
+            raise BadRequest(f"unknown output '{o.get('name')}', expected '{OUTPUT_NAME}' or '{LABEL_NAME}'")
         p = o.get("parameters")
         if isinstance(p, dict) and p.get("binary_data"):
             raise BadRequest("binary tensor data is not supported")
 
 
-def _predict(n: int, pixels: list[float]) -> list[float]:
+class DbError(Exception):
+    pass
+
+
+def _resp_cmd(*args: str) -> bytes:
+    out = [f"*{len(args)}\r\n".encode()]
+    for a in args:
+        b = a.encode()
+        out.append(b"$%d\r\n%s\r\n" % (len(b), b))
+    return b"".join(out)
+
+
+def _read_reply(f):
+    line = f.readline().rstrip(b"\r\n")
+    if not line:
+        raise DbError("connection closed by feature db")
+    kind, rest = line[:1], line[1:]
+    if kind == b"-":
+        raise DbError(rest.decode())
+    if kind in (b"+", b":"):
+        return rest.decode()
+    if kind == b"$":
+        size = int(rest)
+        return None if size < 0 else f.read(size + 2)[:-2].decode()
+    if kind == b"*":
+        return [_read_reply(f) for _ in range(int(rest))]
+    raise DbError(f"unexpected reply from feature db: {line!r}")
+
+
+def _class_bias() -> list[float]:
+    """Читает сдвиги классов из Redis (протокол RESP напрямую: в образе нет клиента БД)."""
+    try:
+        with socket.create_connection((DB_HOST, DB_PORT), timeout=3) as sock:
+            f = sock.makefile("rb")
+            if DB_PASSWORD:
+                sock.sendall(_resp_cmd("AUTH", DB_PASSWORD))
+                _read_reply(f)
+            sock.sendall(_resp_cmd("MGET", *BIAS_KEYS))
+            values = _read_reply(f)
+    except OSError as e:
+        raise DbError(f"feature db {DB_HOST}:{DB_PORT} unavailable: {e}") from e
+    missing = [k for k, v in zip(BIAS_KEYS, values) if v is None]
+    if missing:
+        raise DbError(f"feature db has no keys {missing}")
+    try:
+        return [float(v) for v in values]
+    except ValueError as e:
+        raise DbError(f"feature db value is not a number: {e}") from e
+
+
+def _predict(n: int, pixels: list[float]) -> tuple[list[float], list[int]]:
     size = Mnist12.INPUT_SIZE
-    logits = []
+    bias = _class_bias() if DB_HOST else [0.0] * 10
+    logits, labels = [], []
     for i in range(n):
-        logits.extend(model.predict_one(pixels[i * size:(i + 1) * size]))
-    return logits
+        row = [x + b for x, b in zip(model.predict_one(pixels[i * size:(i + 1) * size]), bias)]
+        logits.extend(row)
+        labels.append(max(range(10), key=row.__getitem__))
+    return logits, labels
 
 
 @app.post("/v2/models/{name}/infer")
@@ -208,10 +274,14 @@ async def infer(name: str, request: Request, version: str | None = None):
     except BadRequest as e:
         return error(400, str(e))
 
-    logits = await run_in_threadpool(_predict, n, pixels)
+    try:
+        logits, labels = await run_in_threadpool(_predict, n, pixels)
+    except DbError as e:
+        return error(503, str(e))
     return {
         "model_name": MODEL_NAME,
         "model_version": MODEL_VERSION,
         "id": req_id if req_id is not None else str(uuid.uuid4()),
-        "outputs": [{"name": OUTPUT_NAME, "datatype": "FP32", "shape": [n, 10], "data": logits}],
+        "outputs": [{"name": OUTPUT_NAME, "datatype": "FP32", "shape": [n, 10], "data": logits},
+                    {"name": LABEL_NAME, "datatype": "INT64", "shape": [n], "data": labels}],
     }

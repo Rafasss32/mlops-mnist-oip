@@ -1,0 +1,58 @@
+# Тестовая база признаков: Redis без диска, при старте заполняет сдвиги классов feature:bias:0..9 нулями
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: feature-db
+  labels:
+    app: feature-db
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: feature-db
+  template:
+    metadata:
+      labels:
+        app: feature-db
+    spec:
+      containers:
+        - name: redis
+          image: redis:7.4-alpine
+          imagePullPolicy: IfNotPresent
+          command: [sh, -c]
+          args:
+            - |
+              redis-server --requirepass "$REDIS_PASSWORD" --save "" --appendonly no &
+              until redis-cli ping | grep -q PONG; do sleep 0.2; done
+              for c in 0 1 2 3 4 5 6 7 8 9; do redis-cli SET feature:bias:$c 0 >/dev/null; done
+              touch /tmp/seeded
+              wait
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: inference-db, key: password}
+            - name: REDISCLI_AUTH        # redis-cli в контейнере авторизуется сам
+              valueFrom:
+                secretKeyRef: {name: inference-db, key: password}
+          ports:
+            - name: redis
+              containerPort: 6379
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {cpu: 200m, memory: 64Mi}
+          readinessProbe:
+            exec:
+              command: [sh, -c, "test -f /tmp/seeded"]
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: feature-db
+spec:
+  selector:
+    app: feature-db
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis

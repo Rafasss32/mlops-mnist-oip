@@ -89,9 +89,17 @@ locust -f loadtest/locustfile.py --headless -u 50 -r 50 -t 60s --host http://loc
 | PVC | `inference-data` | файл модели |
 | Job | `model-download` | скачивает mnist-12 и кладёт веса на том |
 | HPA | `inference` | 2-3 реплики по CPU (цель 50%) |
+| Secret | `inference-db` | пароль тестовой базы признаков (`password`) |
+| Deployment, Service | `feature-db` | Redis без диска: сдвиги логитов классов `feature:bias:0..9`, при старте нули |
 
 Сервис грузит модель с `MODEL_PATH` в фоне: пока файла нет или он не загружен, `/v2/health/ready`
-отвечает 503, и реплика не Ready. Версия образа (`APP_VERSION`) видна в `GET /v2` в поле `version`.
+отвечает 503, и реплика не Ready. Версия образа (`APP_VERSION`) видна в `GET /v2` в поле `version`
+и в метаданных модели в `parameters.app_version`.
+
+База признаков (задание 8): сервис берёт адрес из `DB_HOST`, пароль - из Secret `inference-db`,
+и перед ответом прибавляет к логиту каждого класса его сдвиг из Redis. Второй выход `label` - итоговый
+класс. Пока база недоступна, `/v2/health/ready` отвечает 503. Пароль в `k8s/secret.yaml` - только для
+тестовой базы; скрипт курса подменяет его временным.
 
 ### Запуск в kind
 
@@ -99,8 +107,9 @@ locust -f loadtest/locustfile.py --headless -u 50 -r 50 -t 60s --host http://loc
 docker build --target serve -t mnist-oip:1.0.0 .
 docker build --target serve --build-arg APP_VERSION=2.0.0 -t mnist-oip:2.0.0 .
 docker build --target downloader -t mnist-oip-downloader:1.0.0 .
+docker pull redis:7.4-alpine
 kind create cluster --name mlops
-kind load docker-image --name mlops mnist-oip:1.0.0 mnist-oip:2.0.0 mnist-oip-downloader:1.0.0
+kind load docker-image --name mlops mnist-oip:1.0.0 mnist-oip:2.0.0 mnist-oip-downloader:1.0.0 redis:7.4-alpine
 # metrics-server для HPA (в kind - без проверки сертификата kubelet)
 kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
 kubectl -n kube-system patch deploy metrics-server --type=json \
@@ -140,6 +149,10 @@ kubectl -n hw2 create configmap load-request --from-file=examples/infer-request.
 kubectl -n hw2 run load --image=curlimages/curl --overrides='{"spec":{"volumes":[{"name":"r","configMap":{"name":"load-request"}}],"containers":[{"name":"load","image":"curlimages/curl","volumeMounts":[{"name":"r","mountPath":"/r"}],"command":["sh","-c","while true; do curl -s -o /dev/null -X POST http://inference:8080/v2/models/mnist/infer -H content-type:application/json -d @/r/infer-request.json; done"]}]}}'
 kubectl -n hw2 get hpa inference -w      # 2 -> 3
 kubectl -n hw2 delete pod load            # через ~1 мин после снятия нагрузки снова 2
+# база признаков (задание 8): сдвиг класса 3 меняет ответ с 7 на 3
+curl -s -X POST localhost:8080/v2/models/mnist/infer -d @examples/infer-request.json   # label: [7]
+kubectl -n hw2 exec deploy/feature-db -c redis -- redis-cli SET feature:bias:3 100000
+curl -s -X POST localhost:8080/v2/models/mnist/infer -d @examples/infer-request.json   # label: [3]
 ```
 
 Если Docker работает на cgroup v1, kubelet 1.37 в kind не стартует; тогда кластер создаётся с конфигом:
@@ -193,4 +206,17 @@ HPA под нагрузкой (Pod `load` шлёт запросы без пау�
           (нагрузка снята)
 11:09:54  cpu: 1%/50%     REPLICAS 3
 11:10:54  cpu: 1%/50%     REPLICAS 2    <- New size: 2; All metrics below target
+```
+
+Скрипт курса (`hw2-windows-amd64 -manifests`, kind, 24.12.2026): 13 из 13.
+
+```text
+PASS  2/2  Deployment, реплики и ресурсы
+PASS  2/2  Service, DNS и inference
+PASS  2/2  Пробы и восстановление реплик
+PASS  2/2  Загрузка и сохранность модели на PVC
+PASS  2/2  ConfigMap и смена имени модели
+PASS  1/1  Обновление и откат
+PASS  1/1  База признаков и Secret
+PASS  1/1  Масштабирование HPA
 ```

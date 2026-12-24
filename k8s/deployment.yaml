@@ -32,6 +32,11 @@ spec:
             - name: MODEL_PATH
               valueFrom:
                 configMapKeyRef: {name: inference-config, key: MODEL_PATH}
+            - name: DB_HOST
+              value: feature-db
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: inference-db, key: password}
           resources:
             requests: {cpu: 200m, memory: 128Mi}
             limits: {cpu: 500m, memory: 256Mi}
