@@ -73,6 +73,7 @@ def model_metadata() -> dict:
         "platform": "python-pure",
         "inputs": [{"name": INPUT_NAME, "datatype": "FP32", "shape": INPUT_SHAPE}],
         "outputs": [{"name": OUTPUT_NAME, "datatype": "FP32", "shape": [-1, 10]}],
+        "parameters": {"app_version": APP_VERSION},
     }
 
 
